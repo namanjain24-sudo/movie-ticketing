@@ -21,13 +21,29 @@ is deliberate — see "Why the database is not Render's" below.
    not expire. New project → Postgres → pick the region closest to the Render
    service. Copy the **direct** connection string, the one whose host does
    *not* contain `-pooler`.
-2. Push `main` (the blueprint is read from the repo).
-3. Render dashboard → **New → Blueprint** → pick `namanjain24-sudo/movie-ticketing`.
-4. Render shows one web service (`boxoffice-api`) and asks for `DATABASE_URL`,
-   because it is declared `sync: false`. Paste the Neon string. Apply.
+2. **Seed it, once, from here** — not from the server. See "Why the seed is not
+   a start step" below for what happens if you skip this.
+
+   ```bash
+   npm ci --include=dev
+   npm run db:generate --workspace @app/api
+   DATABASE_URL="<the Neon direct URL>" \
+   REDIS_URL="redis://127.0.0.1:6379" \
+   JWT_ACCESS_SECRET="any-32-characters-will-do-for-a-seed" \
+   JWT_REFRESH_SECRET="another-32-characters-for-the-seed-run" \
+     npm run db:seed --workspace @app/api
+   ```
+
+   The secrets are only there because the env schema refuses to load without
+   them; the seed never signs anything. It takes a few minutes and ends by
+   printing how many showtimes and inventory rows it wrote.
+3. Push `main` (the blueprint is read from the repo).
+4. Render dashboard → **New → Blueprint** → pick `namanjain24-sudo/movie-ticketing`.
+5. Render shows one web service (`boxoffice-api`) and asks for `DATABASE_URL`,
+   because it is declared `sync: false`. Paste the same Neon string. Apply.
 
 First deploy takes a few minutes: it installs the workspace, generates the
-Prisma client, bundles the API, runs migrations, and seeds the catalogue.
+Prisma client, bundles the API and runs migrations. It does not seed.
 
 **Check it worked** — open `https://<your-service>.onrender.com/health/ready`.
 Expected:
@@ -58,6 +74,27 @@ page, just a hang. The API was down for twelve days.
 
 Neon's free tier has no such expiry. It suspends an idle database and wakes it
 in well under a second, which is invisible next to Render's own cold start.
+
+### Why the seed is not a start step
+
+It was, as `db:seed:if-empty`, guarded so that it only acted on a database with
+no films in it. The guard was sound. What was not sound was the assumption
+underneath it: that seeding is quick.
+
+Against Render's own Postgres, over an internal socket, it was — well under a
+minute, and nothing in the start command ever looked expensive. Against Neon it
+is roughly 175,000 inventory rows over TLS. The first deploy after the move
+spent nineteen minutes seeding, never bound a port, and Render killed it for
+failing its health check.
+
+The damage was not the lost deploy. It was what the dead deploy left behind: a
+database with films in it and only part of a schedule — which is exactly the
+state `if-empty` reads as "already seeded". Every later boot would have skipped
+the seed and served a half-built catalogue, quietly and forever.
+
+So seeding is now a one-off you run yourself, against a database you know is
+empty, with no health-check clock running. The start command keeps
+`migrate deploy`, which takes a second and is idempotent.
 
 ### What the blueprint already handles
 

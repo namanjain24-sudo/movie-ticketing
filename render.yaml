@@ -38,21 +38,33 @@ services:
     # Migrations run on every boot, not in the build: a build runs before the
     # database is necessarily reachable, and `migrate deploy` is idempotent.
     #
-    # The seed is guarded, and that guard is the whole point. This command runs
-    # again on every deploy and every wake-from-idle, and prisma/seed.ts is
-    # destructive — it clears bookings and payments before rebuilding the
-    # catalogue. `db:seed:if-empty` only acts on a database with no films in
-    # it, so a restart can never delete a ticket somebody has already booked.
+    # The seed used to run here too, as `db:seed:if-empty` — guarded so it only
+    # acted on a database with no films in it, and therefore safe to repeat.
+    # Safe, but not free, and against a managed Postgres not survivable.
     #
-    # That guard has a consequence: the seed lays down seven days of showtimes
-    # and then never runs again, so a week after deploying, the catalogue is
-    # still there and nothing can be booked. The schedule top-up that fixes
-    # that is deliberately NOT in this command. It runs from src/index.ts once
-    # the server is listening, because this host sleeps after fifteen minutes
-    # and everything in this line is paid for again on every wake: with the
-    # top-up in here the cold start went from about fifty seconds to a hundred
-    # and fifteen, which is longer than the app is willing to wait.
-    startCommand: npm run db:deploy --workspace @app/api && npm run db:seed:if-empty --workspace @app/api && npm run start --workspace @app/api
+    # Everything on this line runs before the process binds a port, and Render
+    # fails a deploy that has not answered its health check in about twenty
+    # minutes. Against Render's own Postgres, over an internal socket, the seed
+    # took well under a minute and nobody noticed. Against Neon it is some
+    # 175,000 inventory rows over TLS, and the first deploy after the move spent
+    # nineteen minutes seeding, never opened a port, and was killed — leaving a
+    # database with films in it but only part of a schedule, which is precisely
+    # the state the `if-empty` guard reads as "already seeded". One slow start
+    # had turned into a permanently half-built catalogue.
+    #
+    # So the seed is not a start step any more. It is a one-off, run once
+    # against a fresh database — `npm run db:seed --workspace @app/api` with
+    # DATABASE_URL pointed at it, from a laptop or a Render one-off job — and
+    # docs/shipping-the-app.md spells it out as step 2 of deploying. What stays
+    # here is `migrate deploy`, which is idempotent, takes a second, and is in
+    # the start command rather than the build because a build runs before the
+    # database is necessarily reachable.
+    #
+    # The schedule top-up stays out of this line for the same reason it always
+    # did: it runs from src/index.ts once the server is listening, because this
+    # host sleeps after fifteen minutes and everything in this line is paid for
+    # again on every single wake.
+    startCommand: npm run db:deploy --workspace @app/api && npm run start --workspace @app/api
     healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
