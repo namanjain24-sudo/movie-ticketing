@@ -20,7 +20,7 @@ is deliberate — see "Why the database is not Render's" below.
 1. Create the database first, on [Neon](https://neon.tech) — free, and it does
    not expire. New project → Postgres → pick the region closest to the Render
    service. Copy the **direct** connection string, the one whose host does
-   *not* contain `-pooler`.
+   _not_ contain `-pooler`.
 2. **Seed it, once, from here** — not from the server. See "Why the seed is not
    a start step" below for what happens if you skip this.
 
@@ -37,6 +37,7 @@ is deliberate — see "Why the database is not Render's" below.
    The secrets are only there because the env schema refuses to load without
    them; the seed never signs anything. It takes a few minutes and ends by
    printing how many showtimes and inventory rows it wrote.
+
 3. Push `main` (the blueprint is read from the repo).
 4. Render dashboard → **New → Blueprint** → pick `namanjain24-sudo/movie-ticketing`.
 5. Render shows one web service (`boxoffice-api`) and asks for `DATABASE_URL`,
@@ -72,7 +73,7 @@ you upgrade" with a grace period attached. For the API the distinction is
 academic: suspended and deleted are both unreachable.
 
 What made that total rather than partial is the start command: it runs
-`prisma migrate deploy` *before* the server listens, so an unreachable database
+`prisma migrate deploy` _before_ the server listens, so an unreachable database
 means the process never finishes booting. Render's edge then accepts the TLS
 handshake and holds each request until it times out — not a 503, not an error
 page, just a hang. The API was down for twelve days.
@@ -109,10 +110,11 @@ empty, with no health-check clock running. The start command keeps
   a non-UTC connection shifts every value and breaks hold expiry in a way that
   looks like a locking bug. `src/lib/database-url.ts` appends the option to
   whatever URL the host hands over.
-- **Seeding, once.** `prisma/seed.ts` is destructive — it clears bookings
-  before rebuilding the catalogue. The start command runs
-  `db:seed:if-empty`, which only acts on a database with no films, so a
-  restart can never delete a ticket someone booked.
+- **Not seeding.** `prisma/seed.ts` is destructive — it clears bookings before
+  rebuilding the catalogue — so it is a one-off you run yourself (step 2
+  above), never a start step. The start command used to run `db:seed:if-empty`,
+  which was safe but could not finish inside a health check; "Why the seed is
+  not a start step" above has the rest.
 - **No random payment failures.** The mock gateway declines one payment in ten
   by default, which is right for the test suite and wrong for a demo.
   `MOCK_PAYMENT_FAILURE_RATE` is `0`.
