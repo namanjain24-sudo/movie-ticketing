@@ -78,6 +78,29 @@ export function createApp(): Express {
   app.use(pinoHttp({ logger }));
   app.use(globalLimiter);
 
+  // Health is the one thing a browser on another origin is meant to be able to
+  // fetch, so it opts out of helmet's `Cross-Origin-Resource-Policy:
+  // same-origin`.
+  //
+  // The marketing site pings `/health/live` the moment somebody lands on it,
+  // to start Render waking while they read — the difference between a 6 second
+  // sign-in and a 55 second one. helmet's default made the browser refuse the
+  // response, so every visit logged
+  //
+  //     net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin (corp-not-same-origin)
+  //
+  // in the network panel. The fetch is `no-cors` and fire-and-forget, so the
+  // warm-up is not obviously lost — but "not obviously" is a poor foundation
+  // for the one thing standing between a visitor and a minute of waiting, and
+  // a red line on every page load is exactly the sort of thing that gets
+  // explained away twice and then believed.
+  //
+  // Nothing here is worth protecting: the two responses are `{"status":"ok"}`
+  // with an uptime and a database up/down. Every other route keeps the default.
+  app.use('/health', (_req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    next();
+  });
   app.use('/health', healthRouter);
   app.use('/v1/auth', authRouter);
   app.use('/v1/users', usersRouter);
