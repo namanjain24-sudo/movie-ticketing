@@ -2,13 +2,17 @@
 # Deploy with Render's "New → Blueprint" against this repo.
 #
 # The database is deliberately NOT declared here, and that is the fix for the
-# outage this deployment actually had. A Render free Postgres is deleted thirty
+# outage this deployment actually had. A Render free Postgres expires thirty
 # days after it is created. This blueprint declared one, it was created on
-# 23 Oct 2026, and on 21 Nov at about 22:25 UTC it went away. The start command
-# below opens with `prisma migrate deploy`, so a missing database is not a
-# degraded API — the process never finishes booting, Render's edge holds every
-# request until it times out, and the service is simply gone. It stayed gone
-# for twelve days.
+# 23 Oct 2026, and on 21 Nov at about 22:25 UTC it expired. Expiry suspends the
+# database rather than dropping it — Render refuses every connection and gives
+# a grace period before the data is deleted — so from the API's side it is
+# simply unreachable.
+#
+# The start command below opens with `prisma migrate deploy`, so an unreachable
+# database is not a degraded API: the process never finishes booting, Render's
+# edge holds every request until it times out, and the service is simply gone.
+# It stayed gone for twelve days.
 #
 # So Postgres is now somebody else's free tier that does not expire — Neon —
 # and DATABASE_URL is set in the Render dashboard instead of being generated

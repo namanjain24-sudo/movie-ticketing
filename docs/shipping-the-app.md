@@ -61,13 +61,18 @@ carries `sslmode=require`, and that the Neon project still exists.
 ### Why the database is not Render's
 
 It was, and the deployment died of it. `render.yaml` used to declare a free
-Render Postgres. **A Render free Postgres is deleted thirty days after it is
+Render Postgres. **A Render free Postgres expires thirty days after it is
 created** — not ninety, which is what an earlier version of this document
 claimed and what the deployment was planned around. The database was created
-on 23 Oct 2026 and deleted on 21 Nov at about 22:25 UTC.
+on 23 Oct 2026 and expired on 21 Nov at about 22:25 UTC.
+
+Expiry does not drop the database on the spot. Render suspends it, refuses
+every connection, and shows "Your database has expired… will be deleted unless
+you upgrade" with a grace period attached. For the API the distinction is
+academic: suspended and deleted are both unreachable.
 
 What made that total rather than partial is the start command: it runs
-`prisma migrate deploy` *before* the server listens, so a missing database
+`prisma migrate deploy` *before* the server listens, so an unreachable database
 means the process never finishes booting. Render's edge then accepts the TLS
 handshake and holds each request until it times out — not a 503, not an error
 page, just a hang. The API was down for twelve days.
@@ -458,9 +463,9 @@ development and will be blank in your APK until you add one:
 Everything else — the cinema list, distances, directions handoff, booking, seat
 map, tickets — works without it. Only the embedded map is affected.
 
-**The database no longer expires.** It used to: a Render free Postgres is
-deleted thirty days after it is created, and this deployment lost twelve days
-to exactly that. Postgres now lives on Neon's free tier, which has no expiry,
+**The database no longer expires.** It used to: a Render free Postgres expires
+thirty days after it is created, is suspended on the spot and deleted after a
+grace period, and this deployment lost twelve days to exactly that. Postgres now lives on Neon's free tier, which has no expiry,
 and `DATABASE_URL` is set on the Render service by hand. The history is in
 "Why the database is not Render's" above.
 
