@@ -91,6 +91,13 @@ jobs:
     steps:
       - name: Keep the API awake, and report it if it is not just asleep
         run: |
+          # Actions runs this with `bash -e`, so a function that ends on a
+          # failed test kills the job. That is not hypothetical: the first
+          # version of `close_issue` below ended in `[ -n "$existing" ] || return`,
+          # a bare `return` returns the status of the last command, and the
+          # last command was a test that had just failed because there was no
+          # open issue — so a perfectly healthy run went red after one 200.
+          # Every `return` here is explicit about its status for that reason.
           set -uo pipefail
 
           # Reuse the open outage issue if there is one, so a long outage does
@@ -102,7 +109,7 @@ jobs:
               echo "Outage issue #$existing is already open; adding a note."
               gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
                 --body "Still down as of $(date -u '+%Y-%m-%d %H:%M UTC'). Last status \`$1\`. [Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" || true
-              return
+              return 0
             fi
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body \
           "\`$URL\` failed three consecutive probes, five minutes apart. Last status \`$1\`.
@@ -123,9 +130,10 @@ jobs:
           close_issue() {
             existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
               --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number' 2>/dev/null || echo '')
-            [ -n "$existing" ] || return
+            [ -n "$existing" ] || return 0
             gh issue close "$existing" --repo "$GITHUB_REPOSITORY" \
               --comment "API answered 200 at $(date -u '+%Y-%m-%d %H:%M UTC'). Closing." || true
+            return 0
           }
 
           # Sixty-four rounds, five minutes apart: five and a quarter hours of
@@ -149,9 +157,9 @@ jobs:
               # that is sixty-four API calls to establish nothing is wrong.
               if [ "$consecutive" -gt 0 ]; then
                 echo "::notice::API recovered after $consecutive failed probe(s)."
-                close_issue
+                close_issue || true
               elif [ "$i" -eq 1 ]; then
-                close_issue
+                close_issue || true
               fi
               consecutive=0
             else
@@ -163,7 +171,7 @@ jobs:
                 echo "::warning::API answered $code (miss $consecutive of 3). It will wake on the next real request."
               else
                 echo "::error::API answered $code on three consecutive probes. Treating this as an outage."
-                open_issue "$code"
+                open_issue "$code" || true
                 # Stop here rather than spending the next five hours probing a
                 # host that is not answering. The next scheduled run picks it
                 # up, and finding it recovered is what closes the issue.
