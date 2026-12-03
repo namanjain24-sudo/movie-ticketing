@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { prisma } from '../db';
 import { verifyInvariants } from './verify-invariants';
@@ -36,6 +36,35 @@ interface Context {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Finds a Redis binary the way `scripts/local-infra.sh` finds its own.
+ *
+ * `restartRedis` below says it falls back to "a local server
+ * (`scripts/local-infra.sh`, or Homebrew)", and it meant it — but it looked
+ * for the binary on PATH alone, and the servers local-infra starts are not on
+ * PATH. They are symlinks in `.tooling/bin`, put there precisely so a checkout
+ * needs no global install. So on the setup this script names as supported, the
+ * whole suite died on its first scenario with
+ *
+ *     Error: spawnSync redis-server ENOENT
+ *
+ * which says nothing about Redis, this project, or what to do next.
+ *
+ * Same directories local-infra.sh searches, same order, nearest first.
+ */
+function redisBinary(name: 'redis-server' | 'redis-cli'): string {
+  // import.meta.dirname is apps/api/src/scripts, so four levels up is the root.
+  const repoRoot = resolve(import.meta.dirname, '../../../..');
+  for (const dir of [`${repoRoot}/.tooling/bin`, '/opt/homebrew/bin', '/usr/local/bin']) {
+    const candidate = `${dir}/${name}`;
+    if (existsSync(candidate)) return candidate;
+  }
+  // Not found anywhere known: fall back to PATH and let the original error
+  // surface, which is the right outcome on a machine that has it installed
+  // somewhere else entirely.
+  return name;
+}
+
 function docker(...args: string[]): void {
   execFileSync('docker', args, { stdio: 'ignore' });
 }
@@ -54,12 +83,14 @@ function restartRedis(): void {
   }
   const port = new URL(process.env.REDIS_URL ?? 'redis://localhost:6379').port || '6379';
   try {
-    execFileSync('redis-cli', ['-p', port, 'shutdown', 'nosave'], { stdio: 'ignore' });
+    execFileSync(redisBinary('redis-cli'), ['-p', port, 'shutdown', 'nosave'], { stdio: 'ignore' });
   } catch {
     // redis-cli reports an error when the server closes the connection on the
     // way down, which is exactly what a successful shutdown looks like.
   }
-  execFileSync('redis-server', ['--port', port, '--daemonize', 'yes'], { stdio: 'ignore' });
+  execFileSync(redisBinary('redis-server'), ['--port', port, '--daemonize', 'yes'], {
+    stdio: 'ignore',
+  });
 }
 
 // ---------------------------------------------------------------------------

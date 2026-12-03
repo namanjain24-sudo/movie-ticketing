@@ -104,6 +104,15 @@ so the accept queue overflows during the ramp and the kernel drops connections.
 The API never sees them. Raising it needs `sudo sysctl -w
 kern.ipc.somaxconn=2048`, or a target that is not a laptop.
 
+The same kernel caught the unit suite too, and for a while nobody connected
+the two. `concurrency.test.ts` fires 150 simultaneous holds at one server;
+exactly 128 of them arrived and the other 22 came back as `ECONNRESET`, so
+`npm test` had a permanent red test on macOS that said nothing about seats.
+The test now counts refused connections separately, asserts over the requests
+that actually reached the server, and fails with this paragraph's advice if so
+few land that the house is no longer oversubscribed. On any host with a deeper
+queue nothing changes: none are refused and it behaves as it always did.
+
 Correctness was unaffected at 5,000 VUs — 269 confirmed, 31 held, exactly 300,
 zero oversells — but the latency numbers from runs 2, 3 and 7 measure the
 socket layer and should not be quoted as application latency.
