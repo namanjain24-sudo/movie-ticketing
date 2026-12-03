@@ -1,20 +1,24 @@
-# Render blueprint: the API and its Postgres, so the phone app has something
-# real to talk to. Deploy with Render's "New → Blueprint" against this repo.
+# Render blueprint: the API, so the phone app has something real to talk to.
+# Deploy with Render's "New → Blueprint" against this repo.
+#
+# The database is deliberately NOT declared here, and that is the fix for the
+# outage this deployment actually had. A Render free Postgres is deleted thirty
+# days after it is created. This blueprint declared one, it was created on
+# 23 Oct 2026, and on 21 Nov at about 22:25 UTC it went away. The start command
+# below opens with `prisma migrate deploy`, so a missing database is not a
+# degraded API — the process never finishes booting, Render's edge holds every
+# request until it times out, and the service is simply gone. It stayed gone
+# for twelve days.
+#
+# So Postgres is now somebody else's free tier that does not expire — Neon —
+# and DATABASE_URL is set in the Render dashboard instead of being generated
+# from a `databases:` block here. See docs/shipping-the-app.md for the setup.
 #
 # Redis is deliberately absent. The API treats it as optional by design —
 # redis.ts connects lazily and every call site tolerates it being unreachable,
 # because it only carries realtime seat fanout, never state. Without it,
 # booking works exactly the same; seat changes just arrive on the next refetch
 # instead of being pushed. Add one later and set REDIS_URL if that matters.
-
-databases:
-  - name: boxoffice-db
-    databaseName: ticketing
-    user: ticketing
-    plan: free
-    # Must match the web service's region, or the two cannot reach each other
-    # over the internal connection string.
-    region: singapore
 
 services:
   - type: web
@@ -53,10 +57,15 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Set in the dashboard, not here, because it is a secret and because the
+      # database no longer belongs to this blueprint. Use Neon's DIRECT
+      # connection string, not the pooled one whose host carries `-pooler`:
+      # env.ts appends `options=-c timezone=UTC` to whatever it is given — the
+      # one thing keeping Prisma's timezone-less DateTime columns honest — and
+      # PgBouncer rejects an `options` startup parameter outright. The pooled
+      # URL would fail every connection, including the migration at boot.
       - key: DATABASE_URL
-        fromDatabase:
-          name: boxoffice-db
-          property: connectionString
+        sync: false
       # Required by the env schema, and harmless when nothing is listening:
       # the client is lazy and every call site tolerates the failure.
       - key: REDIS_URL

@@ -1,4 +1,5 @@
-# Keeps the demo API from going to sleep.
+# Keeps the demo API from going to sleep — and says so when it is not merely
+# asleep but down.
 #
 # Render's free plan stops the service after fifteen minutes with no traffic
 # and takes the better part of a minute to start again. Measured on this
@@ -28,15 +29,31 @@
 # is the reason this cannot simply be solved here: a seven hour gap is longer
 # than any single job, so a gap that wide still ends in one slow open.
 #
-# Overlap is cheap and deliberate. The schedule still asks every half hour,
-# but since GitHub actually starts only about five a day, the usual state is
-# one or two live runs rather than the twelve the schedule implies.
-#
 # It is still best effort and it is still not a monitor. The reliable fixes
 # are a paid Render instance, which does not sleep at all, or an external
 # uptime pinger on a schedule that is actually honoured; this is what can be
-# done from inside the repository. A missed ping costs one slow open, so the
-# run never fails and never puts a red tick on the repository for that.
+# done from inside the repository.
+#
+# ---------------------------------------------------------------------------
+# Why this now fails loudly
+# ---------------------------------------------------------------------------
+# It used to treat every non-200 as a missed ping: one `::warning::`, keep
+# going, never fail, on the reasoning that a missed ping costs one slow open
+# and is not worth a red tick on the repository.
+#
+# That reasoning held for a ping that misses. It did not hold for a service
+# that is gone. On 21 Nov 2026 the free Postgres this deployment was built on
+# hit Render's thirty-day expiry and was deleted; the API has opened with
+# `prisma migrate deploy` ever since it was first deployed, so it stopped
+# booting entirely. This workflow went on running — and went on passing, green
+# tick after green tick, while logging six hundred consecutive failures a day.
+# The outage was found twelve days later by someone asking whether the demo
+# worked, which is the one way it should never be found.
+#
+# So: three consecutive failures is not a missed ping, it is an outage. The
+# run opens an issue (one, reused while it stays open), stops pinging a host
+# that is not answering, and fails. A single failure is still just a warning.
+# When the API answers again, the run closes the issue itself.
 name: Keep the demo API awake
 
 on:
@@ -47,6 +64,8 @@ on:
 
 permissions:
   contents: read
+  # To open and close the outage issue below.
+  issues: write
 
 jobs:
   ping:
@@ -58,18 +77,63 @@ jobs:
     #
     # Six hours is the ceiling GitHub puts on a job. The loop below aims at
     # five and a quarter and this leaves it half an hour of slack, because a
-    # run that is killed at the ceiling is reported as cancelled, and this
-    # workflow is not worth a red tick.
+    # run that is killed at the ceiling is reported as cancelled, and a
+    # cancelled run is indistinguishable at a glance from one somebody
+    # stopped on purpose.
     timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      URL: https://boxoffice-api-i1ra.onrender.com/health/ready
+      # The title is the key: the run finds its own open issue by searching
+      # for this exact string, so there is one issue per outage rather than
+      # one per run.
+      ISSUE_TITLE: 'Demo API is down'
     steps:
-      - name: Keep the API awake for the next five hours
+      - name: Keep the API awake, and report it if it is not just asleep
         run: |
-          URL=https://boxoffice-api-i1ra.onrender.com/health/ready
+          set -uo pipefail
+
+          # Reuse the open outage issue if there is one, so a long outage does
+          # not open an issue every five hours.
+          open_issue() {
+            existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+              --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number' 2>/dev/null || echo '')
+            if [ -n "$existing" ]; then
+              echo "Outage issue #$existing is already open; adding a note."
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+                --body "Still down as of $(date -u '+%Y-%m-%d %H:%M UTC'). Last status \`$1\`. [Run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" || true
+              return
+            fi
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body \
+          "\`$URL\` failed three consecutive probes, five minutes apart. Last status \`$1\`.
+
+          A status of \`000\` means curl got no HTTP response at all within 180s — the TLS
+          handshake succeeds and then nothing comes back, which is what Render's edge does
+          when the service behind it is not running. The usual cause is the API failing to
+          boot, and the usual cause of *that* is \`DATABASE_URL\`: the start command runs
+          \`prisma migrate deploy\` before the server listens, so an unreachable database
+          takes the whole service down rather than degrading it.
+
+          Check the service's logs in the Render dashboard first.
+
+          Opened automatically by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          It closes itself when the API answers 200 again." || true
+          }
+
+          close_issue() {
+            existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+              --search "\"$ISSUE_TITLE\" in:title" --json number --jq '.[0].number' 2>/dev/null || echo '')
+            [ -n "$existing" ] || return
+            gh issue close "$existing" --repo "$GITHUB_REPOSITORY" \
+              --comment "API answered 200 at $(date -u '+%Y-%m-%d %H:%M UTC'). Closing." || true
+          }
+
           # Sixty-four rounds, five minutes apart: five and a quarter hours of
           # cover, each round well inside Render's fifteen minute idle window
           # even if it is slow. The gap stays at five rather than stretching
           # toward fifteen because a ping costs nothing and a missed one costs
           # a user a minute.
+          consecutive=0
           for i in $(seq 1 64); do
             # --max-time covers a genuine cold start, which is the case this
             # exists to prevent and therefore the one it has to sit through.
@@ -77,9 +141,36 @@ jobs:
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 180 "$URL" || echo 000)
             took=$(( $(date +%s) - start ))
             echo "$(date -u +%H:%M:%S) round $i/64 -> $code in ${took}s"
-            if [ "$code" != "200" ]; then
-              echo "::warning::API answered $code. It will wake on the next real request."
+
+            if [ "$code" = "200" ]; then
+              # Only look for an issue to close when there might be one: on the
+              # first round, because the previous run may have opened one, and
+              # after a failure in this run. Not on all sixty-four rounds —
+              # that is sixty-four API calls to establish nothing is wrong.
+              if [ "$consecutive" -gt 0 ]; then
+                echo "::notice::API recovered after $consecutive failed probe(s)."
+                close_issue
+              elif [ "$i" -eq 1 ]; then
+                close_issue
+              fi
+              consecutive=0
+            else
+              consecutive=$(( consecutive + 1 ))
+              if [ "$consecutive" -lt 3 ]; then
+                # One or two misses is a missed ping, not an outage: the
+                # service wakes on the next real request and nobody needs an
+                # issue about it.
+                echo "::warning::API answered $code (miss $consecutive of 3). It will wake on the next real request."
+              else
+                echo "::error::API answered $code on three consecutive probes. Treating this as an outage."
+                open_issue "$code"
+                # Stop here rather than spending the next five hours probing a
+                # host that is not answering. The next scheduled run picks it
+                # up, and finding it recovered is what closes the issue.
+                exit 1
+              fi
             fi
+
             if [ "$i" -lt 64 ]; then sleep 300; fi
           done
           echo "Done. The next run takes over."

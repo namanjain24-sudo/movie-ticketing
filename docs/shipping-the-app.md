@@ -13,13 +13,18 @@ for it — what is left needs accounts, which is why it is yours to run.
 
 ## 1. The backend, on Render
 
-`render.yaml` at the repo root describes the service and its Postgres, so
-there is no console form-filling to get wrong.
+`render.yaml` at the repo root describes the service, so there is no console
+form-filling to get wrong. The database is **not** in the blueprint, and that
+is deliberate — see "Why the database is not Render's" below.
 
-1. Push `main` (the blueprint is read from the repo).
-2. Render dashboard → **New → Blueprint** → pick `namanjain24-sudo/movie-ticketing`.
-3. Render shows one web service (`boxoffice-api`) and one database
-   (`boxoffice-db`). Apply.
+1. Create the database first, on [Neon](https://neon.tech) — free, and it does
+   not expire. New project → Postgres → pick the region closest to the Render
+   service. Copy the **direct** connection string, the one whose host does
+   *not* contain `-pooler`.
+2. Push `main` (the blueprint is read from the repo).
+3. Render dashboard → **New → Blueprint** → pick `namanjain24-sudo/movie-ticketing`.
+4. Render shows one web service (`boxoffice-api`) and asks for `DATABASE_URL`,
+   because it is declared `sync: false`. Paste the Neon string. Apply.
 
 First deploy takes a few minutes: it installs the workspace, generates the
 Prisma client, bundles the API, runs migrations, and seeds the catalogue.
@@ -31,9 +36,28 @@ Expected:
 { "status": "ok", "database": "up" }
 ```
 
-If it says `"database": "down"`, the service and the database ended up in
-different regions. Both are pinned to `singapore` in the blueprint; if Render
-refuses that region on the free plan, change **both** to `oregon` and redeploy.
+If it says `"database": "down"`, or the request hangs with no response at all,
+the connection string is the first thing to check — in that order: that it is
+the direct URL and not the `-pooler` one (PgBouncer rejects the `options`
+startup parameter the UTC pin appends, so every connection fails), that it
+carries `sslmode=require`, and that the Neon project still exists.
+
+### Why the database is not Render's
+
+It was, and the deployment died of it. `render.yaml` used to declare a free
+Render Postgres. **A Render free Postgres is deleted thirty days after it is
+created** — not ninety, which is what an earlier version of this document
+claimed and what the deployment was planned around. The database was created
+on 23 Oct 2026 and deleted on 21 Nov at about 22:25 UTC.
+
+What made that total rather than partial is the start command: it runs
+`prisma migrate deploy` *before* the server listens, so a missing database
+means the process never finishes booting. Render's edge then accepts the TLS
+handshake and holds each request until it times out — not a 503, not an error
+page, just a hang. The API was down for twelve days.
+
+Neon's free tier has no such expiry. It suspends an idle database and wakes it
+in well under a second, which is invisible next to Render's own cold start.
 
 ### What the blueprint already handles
 
@@ -397,6 +421,14 @@ development and will be blank in your APK until you add one:
 Everything else — the cinema list, distances, directions handoff, booking, seat
 map, tickets — works without it. Only the embedded map is affected.
 
-**The free Postgres expires after 90 days.** Render will email you. Exporting
-and restoring to a fresh instance takes a few minutes; nothing in the app
-needs changing.
+**The database no longer expires.** It used to: a Render free Postgres is
+deleted thirty days after it is created, and this deployment lost twelve days
+to exactly that. Postgres now lives on Neon's free tier, which has no expiry,
+and `DATABASE_URL` is set on the Render service by hand. The history is in
+"Why the database is not Render's" above.
+
+**The API still sleeps, though.** The free Render instance stops after fifteen
+idle minutes. `npm run wake` warms it before a demo, and
+`.github/workflows/keep-awake.yml` pings it through most of the day — and now
+opens an issue and fails the run after three consecutive failures, which is
+how the last outage should have been found on day one instead of day twelve.
